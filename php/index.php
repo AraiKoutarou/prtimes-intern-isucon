@@ -28,9 +28,12 @@ const POSTS_PER_PAGE = 20;
 const IMAGE_DIR = '/home/public/image';
 // /initialize で残す投稿IDの上限（これより大きいIDはベンチマーク中に追加された投稿）
 const INITIAL_MAX_POST_ID = 10000;
-// 投稿と投稿者をまとめて取得し、削除済みユーザーの投稿を除外するクエリの共通部分
+// 投稿と投稿者をまとめて取得し、削除済みユーザーの投稿を除外するクエリの共通部分。
+// 普通の JOIN だと、MySQL は del_flg = 0 のユーザーが少ないと見積もって users から読み始め、
+// 全投稿（約1万件）を集めてから並べ替えてしまう。STRAIGHT_JOIN で posts から読むよう固定し、
+// created_at のインデックスを新しい順にたどって LIMIT 件見つかった時点で止まるようにする
 const POSTS_QUERY = 'SELECT p.`id`, p.`user_id`, p.`body`, p.`mime`, p.`created_at`, u.`account_name` AS `user_account_name`'
-    . ' FROM `posts` p JOIN `users` u ON u.`id` = p.`user_id` WHERE u.`del_flg` = 0';
+    . ' FROM `posts` p STRAIGHT_JOIN `users` u ON u.`id` = p.`user_id` WHERE u.`del_flg` = 0';
 const UPLOAD_LIMIT = 10 * 1024 * 1024;
 
 // memcached session
