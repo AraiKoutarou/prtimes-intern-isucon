@@ -1,4 +1,4 @@
--- isuconp データベースの現在のスキーマ（チューニング前）
+-- isuconp データベースの現在のスキーマ
 -- mysqldump --no-data で取得。AUTO_INCREMENT の値は除去している
 
 CREATE TABLE `comments` (
@@ -7,7 +7,9 @@ CREATE TABLE `comments` (
   `user_id` int NOT NULL,
   `comment` text NOT NULL,
   `created_at` timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP,
-  PRIMARY KEY (`id`)
+  PRIMARY KEY (`id`),
+  KEY `post_id_created_at_idx` (`post_id`,`created_at`),
+  KEY `user_id_idx` (`user_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 
 CREATE TABLE `posts` (
@@ -17,7 +19,9 @@ CREATE TABLE `posts` (
   `imgdata` mediumblob NOT NULL,
   `body` text NOT NULL,
   `created_at` timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP,
-  PRIMARY KEY (`id`)
+  PRIMARY KEY (`id`),
+  KEY `created_at_idx` (`created_at`),
+  KEY `user_id_created_at_idx` (`user_id`,`created_at`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 
 CREATE TABLE `users` (
