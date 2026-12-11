@@ -62,10 +62,13 @@ $container->set('settings', function() {
 });
 $container->set('db', function ($c) {
     $config = $c->get('settings');
+    // 持続的接続を使い、PHP-FPM のワーカーごとに MySQL への接続を使い回す。
+    // これまではリクエストのたびに接続・切断していて、そのたびにネットワークの往復と認証の処理がかかっていた
     return new PDO(
         "mysql:dbname={$config['db']['database']};host={$config['db']['host']};port={$config['db']['port']};charset=utf8mb4",
         $config['db']['username'],
-        $config['db']['password']
+        $config['db']['password'],
+        [PDO::ATTR_PERSISTENT => true]
     );
 });
 
