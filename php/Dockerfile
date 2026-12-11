@@ -23,3 +23,5 @@ WORKDIR /var/www/html
 RUN composer install --no-dev
 
 COPY . /var/www/html
+
+COPY ./opcache.ini /usr/local/etc/php/conf.d/zz-opcache.ini
