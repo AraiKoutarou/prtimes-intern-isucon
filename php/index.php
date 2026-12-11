@@ -247,10 +247,10 @@ function validate_user($account_name, $password) {
     return true;
 }
 
+// 以前は openssl コマンドをシェル経由で起動していたが、呼び出しのたびにプロセスが作られて重いため、
+// PHP 標準の hash() で計算する。出力（小文字16進数の SHA-512）は openssl dgst -sha512 と同じ
 function digest($src) {
-    // opensslのバージョンによっては (stdin)= というのがつくので取る
-    $src = escapeshellarg($src);
-    return trim(`printf "%s" {$src} | openssl dgst -sha512 | sed 's/^.*= //'`);
+    return hash('sha512', $src);
 }
 
 function calculate_salt($account_name) {
