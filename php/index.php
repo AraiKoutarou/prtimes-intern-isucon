@@ -24,6 +24,9 @@ if (is_file($file)) {
 }
 
 const POSTS_PER_PAGE = 20;
+// 投稿と投稿者をまとめて取得し、削除済みユーザーの投稿を除外するクエリの共通部分
+const POSTS_QUERY = 'SELECT p.`id`, p.`user_id`, p.`body`, p.`mime`, p.`created_at`, u.`account_name` AS `user_account_name`'
+    . ' FROM `posts` p JOIN `users` u ON u.`id` = p.`user_id` WHERE u.`del_flg` = 0';
 const UPLOAD_LIMIT = 10 * 1024 * 1024;
 
 // memcached session
@@ -127,31 +130,52 @@ $container->set('helper', function ($c) {
             return $user ?: null;
         }
 
+        // $results は posts と users を JOIN して取得した行（POSTS_QUERY を参照）。
+        // 投稿者が削除済みの投稿は SQL 側で除外済みのため、ここでは絞り込まない。
         public function make_posts(array $results, $options = []) {
             $options += ['all_comments' => false];
             $all_comments = $options['all_comments'];
 
+            if (count($results) === 0) {
+                return [];
+            }
+
+            $post_ids = array_column($results, 'id');
+            $placeholder = implode(',', array_fill(0, count($post_ids), '?'));
+
+            // 投稿ごとのコメント数を1回のクエリでまとめて取得する
+            $ps = $this->db()->prepare("SELECT `post_id`, COUNT(*) AS `count` FROM `comments` WHERE `post_id` IN ({$placeholder}) GROUP BY `post_id`");
+            $ps->execute($post_ids);
+            $comment_counts = array_column($ps->fetchAll(PDO::FETCH_ASSOC), 'count', 'post_id');
+
+            // コメントとコメントしたユーザーを1回のクエリでまとめて取得する。
+            // 一覧表示では投稿ごとに新しい順で3件だけ取る（ウィンドウ関数で投稿ごとに番号を振る）
+            $comment_columns = 'c.`id`, c.`post_id`, c.`user_id`, c.`comment`, c.`created_at`, u.`account_name` AS `user_account_name`';
+            if ($all_comments) {
+                $query = "SELECT {$comment_columns} FROM `comments` c JOIN `users` u ON u.`id` = c.`user_id`"
+                    . " WHERE c.`post_id` IN ({$placeholder}) ORDER BY c.`created_at` DESC, c.`id` DESC";
+            } else {
+                $query = "SELECT * FROM ("
+                    . " SELECT {$comment_columns}, ROW_NUMBER() OVER (PARTITION BY c.`post_id` ORDER BY c.`created_at` DESC, c.`id` DESC) AS `rn`"
+                    . " FROM `comments` c JOIN `users` u ON u.`id` = c.`user_id`"
+                    . " WHERE c.`post_id` IN ({$placeholder})"
+                    . ") t WHERE t.`rn` <= 3 ORDER BY t.`created_at` DESC, t.`id` DESC";
+            }
+            $ps = $this->db()->prepare($query);
+            $ps->execute($post_ids);
+            $comments_by_post = [];
+            foreach ($ps->fetchAll(PDO::FETCH_ASSOC) as $comment) {
+                $comment['user'] = ['account_name' => $comment['user_account_name']];
+                $comments_by_post[$comment['post_id']][] = $comment;
+            }
+
             $posts = [];
             foreach ($results as $post) {
-                $post['comment_count'] = $this->fetch_first('SELECT COUNT(*) AS `count` FROM `comments` WHERE `post_id` = ?', $post['id'])['count'];
-                $query = 'SELECT * FROM `comments` WHERE `post_id` = ? ORDER BY `created_at` DESC';
-                if (!$all_comments) {
-                    $query .= ' LIMIT 3';
-                }
-
-                $ps = $this->db()->prepare($query);
-                $ps->execute([$post['id']]);
-                $comments = $ps->fetchAll(PDO::FETCH_ASSOC);
-                foreach ($comments as &$comment) {
-                    $comment['user'] = $this->fetch_first('SELECT * FROM `users` WHERE `id` = ?', $comment['user_id']);
-                }
-                unset($comment);
-                $post['comments'] = array_reverse($comments);
-
-                $post['user'] = $this->fetch_first('SELECT * FROM `users` WHERE `id` = ?', $post['user_id']);
-                if ($post['user']['del_flg'] == 0) {
-                    $posts[] = $post;
-                }
+                $post['comment_count'] = $comment_counts[$post['id']] ?? 0;
+                // 画面には古い順に表示する
+                $post['comments'] = array_reverse($comments_by_post[$post['id']] ?? []);
+                $post['user'] = ['account_name' => $post['user_account_name']];
+                $posts[] = $post;
                 if (count($posts) >= POSTS_PER_PAGE) {
                     break;
                 }
@@ -302,7 +326,7 @@ $app->get('/', function (Request $request, Response $response) {
     $me = $this->get('helper')->get_session_user();
 
     $db = $this->get('db');
-    $ps = $db->prepare('SELECT `id`, `user_id`, `body`, `mime`, `created_at` FROM `posts` ORDER BY `created_at` DESC');
+    $ps = $db->prepare(POSTS_QUERY . ' ORDER BY p.`created_at` DESC, p.`id` DESC LIMIT ' . POSTS_PER_PAGE);
     $ps->execute();
     $results = $ps->fetchAll(PDO::FETCH_ASSOC);
     $posts = $this->get('helper')->make_posts($results);
@@ -318,7 +342,7 @@ $app->get('/posts', function (Request $request, Response $response) {
     $params = $request->getQueryParams();
     $max_created_at = $params['max_created_at'] ?? null;
     $db = $this->get('db');
-    $ps = $db->prepare('SELECT `id`, `user_id`, `body`, `mime`, `created_at` FROM `posts` WHERE `created_at` <= ? ORDER BY `created_at` DESC');
+    $ps = $db->prepare(POSTS_QUERY . ' AND p.`created_at` <= ? ORDER BY p.`created_at` DESC, p.`id` DESC LIMIT ' . POSTS_PER_PAGE);
     $ps->execute([$max_created_at === null ? null : $max_created_at]);
     $results = $ps->fetchAll(PDO::FETCH_ASSOC);
     $posts = $this->get('helper')->make_posts($results);
@@ -328,7 +352,7 @@ $app->get('/posts', function (Request $request, Response $response) {
 
 $app->get('/posts/{id}', function (Request $request, Response $response, $args) {
     $db = $this->get('db');
-    $ps = $db->prepare('SELECT * FROM `posts` WHERE `id` = ?');
+    $ps = $db->prepare(POSTS_QUERY . ' AND p.`id` = ?');
     $ps->execute([$args['id']]);
     $results = $ps->fetchAll(PDO::FETCH_ASSOC);
     $posts = $this->get('helper')->make_posts($results, ['all_comments' => true]);
@@ -498,7 +522,7 @@ $app->get('/@{account_name}', function (Request $request, Response $response, $a
         return $response->withStatus(404);
     }
 
-    $ps = $db->prepare('SELECT `id`, `user_id`, `body`, `created_at`, `mime` FROM `posts` WHERE `user_id` = ? ORDER BY `created_at` DESC');
+    $ps = $db->prepare(POSTS_QUERY . ' AND p.`user_id` = ? ORDER BY p.`created_at` DESC, p.`id` DESC LIMIT ' . POSTS_PER_PAGE);
     $ps->execute([$user['id']]);
     $results = $ps->fetchAll(PDO::FETCH_ASSOC);
     $posts = $this->get('helper')->make_posts($results);
