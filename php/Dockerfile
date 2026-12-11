@@ -24,4 +24,9 @@ RUN composer install --no-dev
 
 COPY . /var/www/html
 
+# クラスの読み込みを最適化する。
+# --optimize で全クラスの場所をあらかじめ一覧（クラスマップ）にし、
+# --classmap-authoritative で一覧にないクラスをファイルシステムから探さないようにする
+RUN composer dump-autoload --no-dev --optimize --classmap-authoritative
+
 COPY ./opcache.ini /usr/local/etc/php/conf.d/zz-opcache.ini
