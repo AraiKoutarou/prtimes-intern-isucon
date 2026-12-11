@@ -24,6 +24,10 @@ if (is_file($file)) {
 }
 
 const POSTS_PER_PAGE = 20;
+// 画像ファイルの書き出し先。nginx からは /public/image として見えている（compose.yml の volumes を参照）
+const IMAGE_DIR = '/home/public/image';
+// /initialize で残す投稿IDの上限（これより大きいIDはベンチマーク中に追加された投稿）
+const INITIAL_MAX_POST_ID = 10000;
 // 投稿と投稿者をまとめて取得し、削除済みユーザーの投稿を除外するクエリの共通部分
 const POSTS_QUERY = 'SELECT p.`id`, p.`user_id`, p.`body`, p.`mime`, p.`created_at`, u.`account_name` AS `user_account_name`'
     . ' FROM `posts` p JOIN `users` u ON u.`id` = p.`user_id` WHERE u.`del_flg` = 0';
@@ -91,12 +95,19 @@ $container->set('helper', function ($c) {
             $db = $this->db();
             $sql = [];
             $sql[] = 'DELETE FROM users WHERE id > 1000';
-            $sql[] = 'DELETE FROM posts WHERE id > 10000';
+            $sql[] = 'DELETE FROM posts WHERE id > ' . INITIAL_MAX_POST_ID;
             $sql[] = 'DELETE FROM comments WHERE id > 100000';
             $sql[] = 'UPDATE users SET del_flg = 0';
             $sql[] = 'UPDATE users SET del_flg = 1 WHERE id % 50 = 0';
             foreach($sql as $s) {
                 $db->query($s);
+            }
+
+            // 削除した投稿の画像ファイルも消す
+            foreach (glob(IMAGE_DIR . '/*') ?: [] as $file) {
+                if ((int)pathinfo($file, PATHINFO_FILENAME) > INITIAL_MAX_POST_ID) {
+                    @unlink($file);
+                }
             }
         }
 
@@ -199,16 +210,34 @@ function redirect(Response $response, $location, $status) {
     return $response->withStatus($status)->withHeader('Location', $location);
 }
 
+function image_ext($mime) {
+    return [
+        'image/jpeg' => 'jpg',
+        'image/png' => 'png',
+        'image/gif' => 'gif',
+    ][$mime] ?? '';
+}
+
 function image_url($post) {
-    $ext = '';
-    if ($post['mime'] === 'image/jpeg') {
-        $ext = '.jpg';
-    } else if ($post['mime'] === 'image/png') {
-        $ext = '.png';
-    } else if ($post['mime'] === 'image/gif') {
-        $ext = '.gif';
+    $ext = image_ext($post['mime']);
+    return "/image/{$post['id']}" . ($ext === '' ? '' : ".{$ext}");
+}
+
+// 画像をファイルに書き出す。以降は nginx がこのファイルを直接返すため PHP を通らなくなる。
+// 書き込み途中のファイルを nginx が返さないよう、一時ファイルに書いてから rename する
+function save_image_file($id, $mime, $data) {
+    $ext = image_ext($mime);
+    if ($ext === '') {
+        return;
     }
-    return "/image/{$post['id']}{$ext}";
+    if (!is_dir(IMAGE_DIR)) {
+        @mkdir(IMAGE_DIR, 0755, true);
+    }
+    $path = IMAGE_DIR . "/{$id}.{$ext}";
+    $tmp = $path . '.' . bin2hex(random_bytes(4)) . '.tmp';
+    if (file_put_contents($tmp, $data) !== false) {
+        rename($tmp, $path);
+    }
 }
 
 function validate_user($account_name, $password) {
@@ -396,7 +425,8 @@ $app->post('/', function (Request $request, Response $response) {
             return redirect($response, '/', 302);
         }
 
-        if (strlen(file_get_contents($_FILES['file']['tmp_name'])) > UPLOAD_LIMIT) {
+        $imgdata = file_get_contents($_FILES['file']['tmp_name']);
+        if (strlen($imgdata) > UPLOAD_LIMIT) {
             $this->get('flash')->addMessage('notice', 'ファイルサイズが大きすぎます');
             return redirect($response, '/', 302);
         }
@@ -407,10 +437,11 @@ $app->post('/', function (Request $request, Response $response) {
         $ps->execute([
           $me['id'],
           $mime,
-          file_get_contents($_FILES['file']['tmp_name']),
+          $imgdata,
           $params['body'],
         ]);
         $pid = $db->lastInsertId();
+        save_image_file($pid, $mime, $imgdata);
         return redirect($response, "/posts/{$pid}", 302);
     } else {
         $this->get('flash')->addMessage('notice', '画像が必須です');
@@ -425,9 +456,9 @@ $app->get('/image/{id}.{ext}', function (Request $request, Response $response, $
 
     $post = $this->get('helper')->fetch_first('SELECT * FROM `posts` WHERE `id` = ?', $args['id']);
 
-    if (($args['ext'] == 'jpg' && $post['mime'] == 'image/jpeg') ||
-        ($args['ext'] == 'png' && $post['mime'] == 'image/png') ||
-        ($args['ext'] == 'gif' && $post['mime'] == 'image/gif')) {
+    if ($post !== false && $args['ext'] === image_ext($post['mime'])) {
+        // まだファイルになっていない画像（初期データなど）は、初めて表示されたときにファイルに書き出す
+        save_image_file($post['id'], $post['mime'], $post['imgdata']);
         $response->getBody()->write($post['imgdata']);
         return $response->withHeader('Content-Type', $post['mime']);
     }
