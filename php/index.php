@@ -240,6 +240,12 @@ function save_image_file($id, $mime, $data) {
         @mkdir(IMAGE_DIR, 0755, true);
     }
     $path = IMAGE_DIR . "/{$id}.{$ext}";
+    // すでにファイルがあれば書き直さない。
+    // 書き直すと、nginx がファイルの存在を確認してから開くまでの間に rename で置き換わり、
+    // 開けずに 404 を返してしまうことがある（ベンチマーク中に実際に発生した）
+    if (file_exists($path)) {
+        return;
+    }
     $tmp = $path . '.' . bin2hex(random_bytes(4)) . '.tmp';
     if (file_put_contents($tmp, $data) !== false) {
         rename($tmp, $path);
